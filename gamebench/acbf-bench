@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# acbf-bench LABEL  - start the game, walk to System > Benchmark with a virtual keyboard, wait for the results
+# screen, save a screenshot of it (~/ps5-linux/gamebench/shots/bench-LABEL.jpg) and close the game. ~6.5 minutes.
+label="$1"; K="sudo -n true"; key() { sudo "$HOME/ps5-linux/bin/vkey" "$@"; }
+pgrep -x ACBlackFlag.exe >/dev/null && { echo "game already running"; exit 1; }
+echo "$(date +%s) $label start" >> ~/ps5-linux/gamebench/acbf/events.log
+setsid nohup steam "steam://rungameid/18236111150901100544" >/dev/null 2>&1 &
+for i in $(seq 1 60); do pgrep -x ACBlackFlag.exe >/dev/null && break; sleep 2; done
+sleep 60; key SPACE; sleep 14; key SPACE; sleep 40; key SPACE; sleep 28
+key DOWN DOWN DOWN SPACE; sleep 4; key DOWN SPACE
+echo "$(date +%s) $label benchmark key sent" >> ~/ps5-linux/gamebench/acbf/events.log
+sleep "${BENCH_WAIT:-235}"; "$HOME/ps5-linux/bin/shot" "bench-$label"
+echo "$(date +%s) $label screenshot" >> ~/ps5-linux/gamebench/acbf/events.log
+sleep 1; pkill -x ACBlackFlag.exe; sleep 8; pgrep -x ACBlackFlag.exe >/dev/null && pkill -9 -x ACBlackFlag.exe

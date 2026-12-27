@@ -1,0 +1,12 @@
+[Unit]
+Description=Keep Bluetooth audio links on short radio packets (fixes choppy speaker when the Bluetooth mouse moves)
+After=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/bt-short-packets.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

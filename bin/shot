@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# shot NAME  - full-screen screenshot, saved half-size as ~/ps5-linux/gamebench/shots/NAME.jpg
+d=~/ps5-linux/gamebench/shots; mkdir -p "$d"; t=$(mktemp --suffix=.png)
+spectacle -b -n -f -o "$t" >/dev/null 2>&1; sleep 0.5
+magick "$t" -resize 1280x -quality 80 "$d/$1.jpg" 2>/dev/null || ffmpeg -v error -y -i "$t" -vf scale=1280:-1 "$d/$1.jpg"; rm -f "$t"; echo "$d/$1.jpg"

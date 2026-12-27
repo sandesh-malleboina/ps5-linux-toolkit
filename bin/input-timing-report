@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Measure how cleanly the wireless keyboard/mouse receivers deliver events.
+
+    input-timing-report [SECONDS]        record for SECONDS (default 120) while you move the mouse and type, then report
+    input-timing-report --file CSV       analyse an earlier capture
+
+Only event TIMING is recorded (never which keys). A "stall" is a gap of 12-250 ms in the middle of a
+fast pointer movement; a healthy 1000 Hz link shows almost none. Use it to compare USB ports: run it,
+move the receiver, run it again.
+"""
+import bisect, collections, itertools, os, statistics as st, subprocess, sys, time
+here = os.path.dirname(os.path.abspath(__file__))
+if len(sys.argv) > 2 and sys.argv[1] == '--file':
+    f = sys.argv[2]
+else:
+    secs = sys.argv[1] if len(sys.argv) > 1 else '120'
+    f = os.path.expanduser(time.strftime('~/ps5-linux/reports/input-timing-%Y%m%d-%H%M%S.csv'))
+    print(f'Recording for {secs} s - move the mouse in circles and type normally...', flush=True)
+    subprocess.run([sys.executable, os.path.join(here, 'input-timing-capture.py'), f, secs], check=True)
+devs = {}; rel = collections.defaultdict(list); keys = collections.defaultdict(list); disk = []
+for line in open(f):
+    p = line.rstrip('\n').split(',')
+    if p[0] == 'H': devs[p[1]] = (p[2], p[3])
+    elif p[0] == 'D': disk.append((float(p[1]), int(p[2])))
+    elif p[0] == 'R': rel[p[2]].append((float(p[1]), int(p[3]), int(p[4])))
+    elif p[0] == 'K': keys[p[2]].append((float(p[1]), p[3], int(p[4])))
+port = lambda n: devs[n][1].split('/')[0].replace('usb-0000:', '')
+where = lambda n: {'20:00.4': 'rear port', '20:00.5': 'front port'}.get(port(n).split('-')[0], port(n))
+print(f'capture: {f}  ({disk[-1][0]-disk[0][0]:.0f} s)' if disk else f'capture: {f}')
+for n, ev in rel.items():
+    rep = collections.OrderedDict()
+    for t, code, val in ev:
+        if code in (0, 1): rep[t] = rep.get(t, 0) + abs(val)
+    ts = list(rep); mag = list(rep.values())
+    if len(ts) < 200:
+        print(f'MOUSE  {devs[n][0]} ({where(n)}): not enough movement to judge ({len(ts)} reports)'); continue
+    gaps = [b - a for a, b in zip(ts, ts[1:])]
+    inm = [g for g in gaps if g < 0.25]; move = sum(inm)
+    def speed(a, b): return sum(mag[a:b]) / max((ts[b-1] - ts[a]) * 1000, 1.0) if b > a else 0
+    stalls = [g for i, g in enumerate(gaps) if 0.012 <= g < 0.25 and speed(max(0, i-5), i+1) >= 1.0 and speed(i+1, min(len(ts), i+7)) >= 1.0]
+    rate = len(stalls) / max(move, 1e-9)
+    verdict = 'clean' if rate < 0.2 else 'occasional stalls' if rate < 1 else 'BAD: frequent stalls'
+    print(f'MOUSE  {devs[n][0]} ({where(n)}, {port(n)}): {move:.0f} s of movement, report interval median {st.median(inm)*1000:.1f} ms; '
+          f'{len(stalls)} mid-movement stalls = {rate:.1f} per second of movement' + (f', median {st.median(stalls)*1000:.0f} ms, longest {max(stalls)*1000:.0f} ms' if stalls else '') + f'  ->  {verdict}')
+for n, ev in keys.items():
+    kk = [e for e in ev if e[1] == 'key']
+    downs = [t for t, _, v in kk if v == 1]
+    if len(downs) < 30: continue
+    iv = [b - a for a, b in zip(downs, downs[1:])]; clump = sum(1 for x in iv if x < 0.004)
+    print(f'KEYBD  {devs[n][0]} ({where(n)}, {port(n)}): {len(downs)} key presses; {clump} arrived in a clump (<4 ms after the previous one) = {100*clump/max(len(iv),1):.1f}%  ->  ' + ('clean' if clump <= max(1, len(iv)//100) else 'events are being delayed and delivered in bursts'))

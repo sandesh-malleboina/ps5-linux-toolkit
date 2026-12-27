@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# vrbench-launchopts on|off|show
+# Adds/removes the measurement options on the Half-Life: Alyx non-Steam shortcut (Steam is restarted).
+#   on  : "-condebug -netconport 29009"  (console.log + remote console for hla-con / vrbench-measure)
+#   off : back to the normal options. Leave it off for normal play: the console port listens on all interfaces.
+# NEVER add -recordPerfStats: it calls IVRCompositor::GetFrameTimings, which xrizer 0.6 does not implement -> crash.
+set -u; mode="${1:-show}"
+python3 - "$mode" <<'PYEOF'
+import re, sys, glob, subprocess, time, os
+mode = sys.argv[1]
+f = glob.glob(os.path.expanduser('~/.local/share/Steam/userdata/*/config/shortcuts.vdf'))[0]
+b = open(f, 'rb').read()
+extra = b' -condebug -netconport 29009'
+m = re.search(rb'(%command% -vr -novid)((?: -condebug| -netconport 29009)*)\x00', b)
+assert m, 'Alyx launch options not found'
+print('current:', (m.group(1) + m.group(2)).decode())
+want = {'on': extra, 'off': b''}.get(mode)
+if want is None or m.group(2) == want: sys.exit(0)
+subprocess.run('steam -shutdown >/dev/null 2>&1 &', shell=True)
+for _ in range(40):
+    if subprocess.run(['pgrep', '-x', 'steam'], capture_output=True).returncode: break
+    time.sleep(1)
+else: sys.exit('Steam did not stop; nothing changed')
+b = open(f, 'rb').read()
+open(f, 'wb').write(b[:m.start(2)] + want + b[m.end(2):])
+print('now    :', (m.group(1) + want).decode())
+subprocess.Popen('setsid nohup steam -silent >/dev/null 2>&1 &', shell=True)
+PYEOF

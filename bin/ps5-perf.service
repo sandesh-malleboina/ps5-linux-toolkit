@@ -1,0 +1,11 @@
+[Unit]
+Description=PS5 boost mode at boot (CPU 3.5 GHz, GPU up to 2.23 GHz)
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ps5-perf boot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

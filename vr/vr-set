@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""vr-set [key=value ...]  - show or change the WiVRn headset app's settings from the PS5 (USB cable, adjustable app copy).
+   vr-set                               show the settings that matter
+   vr-set preferred_refresh_rate=72     0 = automatic, or 72 / 80 / 90 / 120
+   vr-set fps_divider=2                 2 = PS5 renders half the frames, headset shows each twice ("Application SpaceWarp" switch); 1 = off
+   vr-set hand_tracking=false           false = controllers only (stops the fall-back to bare hands)
+   vr-set sharpening=8 super_sampling=0 headset-side picture filters: 0 off, sharpening 4 normal / 8 quality, super_sampling 1 normal / 2 quality
+   vr-set resolution_scale=1.0 bitrate_bps=50000000
+The app is stopped first; it reads the file at its next start."""
+import json, subprocess, sys
+ADB = "/var/home/ps5/Desktop/vr/SideQuest-1.4.2/resources/platform-tools/adb"; SER = "QUEST_SERIAL"; PKG = "org.meumeu.wivrn.github"
+def adb(*a, inp=None): return subprocess.run([ADB, "-s", SER, *a], input=inp, capture_output=True, text=True)
+raw = adb("shell", f"run-as {PKG} cat files/client.json").stdout
+try: cfg = json.loads(raw)
+except Exception: sys.exit("cannot read the headset app's settings (is the headset plugged in and the adjustable app installed?)")
+show = ("preferred_refresh_rate", "fps_divider", "hand_tracking", "resolution_scale", "bitrate_bps", "openxr_post_processing", "high_power_mode", "first_run")
+changes = sys.argv[1:]
+if changes:
+    adb("shell", f"am force-stop {PKG}")
+    for c in changes:
+        k, v = c.split("=", 1)
+        try: v = json.loads(v)
+        except Exception: pass
+        if k in ("sharpening", "super_sampling"): cfg.setdefault("openxr_post_processing", {})[k] = v
+        else: cfg[k] = v
+    r = adb("shell", f"run-as {PKG} sh -c 'cat > files/client.json'", inp=json.dumps(cfg))
+    if r.returncode != 0: sys.exit("could not write: " + r.stderr[:200])
+    cfg = json.loads(adb("shell", f"run-as {PKG} cat files/client.json").stdout)
+print("  ".join(f"{k}={json.dumps(cfg.get(k))}" for k in show))

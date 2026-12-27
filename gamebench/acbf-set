@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""acbf-set Section.key=value ...   edit the game's ACBlackFlag.ini (game must not be running)."""
+import sys, re, os
+p = os.path.expanduser("~/.local/share/Steam/steamapps/compatdata/4245925497/pfx/drive_c/users/steamuser/Documents/Assassin's Creed Black Flag Resynced/ACBlackFlag.ini")
+raw = open(p, 'rb').read(); nl = b'\r\n' if b'\r\n' in raw else b'\n'
+lines = raw.decode('utf8').replace('\r\n', '\n').split('\n')
+for a in sys.argv[1:]:
+    sk, v = a.split('=', 1); sec, key = sk.split('.', 1); cur = None; done = False
+    for i, l in enumerate(lines):
+        m = re.match(r'\[(.+)\]\s*$', l)
+        if m: cur = m.group(1); continue
+        if cur == sec and l.split('=')[0] == key:
+            print(f'{sec}.{key}: {l.split("=",1)[1]} -> {v}'); lines[i] = f'{key}={v}'; done = True; break
+    if not done: sys.exit(f'not found: {sk}')
+open(p, 'wb').write('\n'.join(lines).encode('utf8').replace(b'\n', nl))

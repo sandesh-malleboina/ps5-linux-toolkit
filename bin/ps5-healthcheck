@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Read-only health check for this PS5 Linux install. Run it after every restart or update:
+#     ~/ps5-linux/bin/ps5-healthcheck            prints a report and saves it under ~/ps5-linux/reports/
+# Exit status: 0 = everything expected, 1 = at least one check failed.
+# Every read that can block behind a hung driver (rfkill state, Vulkan) goes through sread/slow, which give up
+# after a few seconds instead of waiting, so the check always finishes - even on a wedged kernel.
+set -u
+R="$HOME/ps5-linux/reports"; mkdir -p "$R"
+OUT="$R/health-$(date +%Y%m%d-%H%M%S).txt"
+EXPECT_KERNEL_TAG=$(cat "$HOME/ps5-linux/kernel/INSTALLED" 2>/dev/null || echo unknown)
+fail=0
+ok()   { printf '  OK    %s\n' "$*"; }
+bad()  { printf '  FAIL  %s\n' "$*"; fail=1; }
+note() { printf '  ..    %s\n' "$*"; }
+klog() { journalctl -k -b 0 --no-pager 2>/dev/null; }
+
+# sread FILE [SECONDS]: print FILE's content, or "BLOCKED" if the kernel does not answer in time.
+# (A read stuck inside the kernel cannot be killed, so it is left behind rather than waited for.)
+sread() {
+	local t; t=$(mktemp)
+	# Detach completely (no inherited pipe), otherwise $(sread ...) would wait for the stuck reader.
+	( cat "$1" > "$t" 2>/dev/null; echo done >> "$t.ok" ) </dev/null >/dev/null 2>&1 &
+	local n=0
+	until [ -e "$t.ok" ] || [ $n -ge $(( ${2:-3} * 10 )) ]; do sleep 0.1; n=$((n+1)); done
+	if [ -e "$t.ok" ]; then tr '\n' ' ' < "$t" | sed 's/ $//'; rm -f "$t" "$t.ok"; else printf 'BLOCKED'; fi
+}
+{
+echo "PS5 Linux health check  $(date '+%F %T %Z')   up $(uptime -p | sed 's/^up //')"
+echo
+echo "[kernel]"
+note "running: $(uname -r) $(uname -v)"
+# The on-disk kernel image carries its own build string; the running one must match it.
+disk_ver=$(file -b /boot/vmlinuz-"$(uname -r)" 2>/dev/null | grep -o '#[0-9]* SMP[^,]*' | head -1)
+if [ -n "$disk_ver" ] && [ "$disk_ver" = "$(uname -v)" ]; then ok "running kernel is the installed build ($EXPECT_KERNEL_TAG)"; else bad "running kernel differs from the installed build (installed: ${disk_ver:-unreadable}) - restart needed"; fi
+note "cmdline: $(cat /proc/cmdline)"
+stuck=$(ps -eLo stat= | grep -c '^D')
+if [ "$stuck" -le 2 ]; then ok "no stuck kernel tasks ($stuck in D state)"; else bad "$stuck tasks stuck in uninterruptible wait: $(ps -eLo stat=,comm= | awk '$1 ~ /^D/ {print $2}' | sort | uniq -c | sort -rn | head -5 | awk '{printf "%s x%s  ", $2, $1}')"; fi
+hung=$(klog | grep -c 'blocked for more than')
+[ "$hung" -eq 0 ] && ok "no hung-task reports in the kernel log" || bad "$hung hung-task reports in the kernel log (first: $(klog | grep -m1 'blocked for more than' | cut -c1-110))"
+crc=$(klog | grep -c 'disagrees about version of symbol')
+[ "$crc" -eq 0 ] && ok "no module version mismatches" || bad "$crc module version mismatches (kernel image and module tree are from different builds)"
+
+echo; echo "[cpu / gpu clocks]"
+if [ -r /sys/devices/system/cpu/cpufreq/boost ]; then
+	b=$(cat /sys/devices/system/cpu/cpufreq/boost); mhz=$(awk '/cpu MHz/{s+=$4;n++} END{printf "%.0f", s/n}' /proc/cpuinfo)
+	note "cpufreq driver $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_driver 2>/dev/null), governor $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null), measured average $mhz MHz"
+	[ "$b" = 1 ] && ok "CPU boost is on" || bad "CPU boost is off (ps5-perf.service: $(systemctl is-active ps5-perf.service 2>/dev/null))"
+else
+	bad "no CPU frequency driver (old kernel build still running)"
+fi
+G=/sys/class/devfreq/ps5-gpufreq
+[ -r $G/cur_freq ] && ok "GPU clock driver present: now $(( $(cat $G/cur_freq) / 1000000 )) MHz, range $(( $(cat $G/min_freq) / 1000000 ))-$(( $(cat $G/max_freq) / 1000000 )) MHz, governor $(cat $G/governor)" || bad "GPU clock driver missing"
+for h in /sys/class/hwmon/hwmon*; do [ "$(cat $h/name 2>/dev/null)" = ps5_fan ] && note "SoC $(( $(cat $h/temp1_input) / 1000 )) C, fan $(cat $h/pwm1)/255"; done
+
+echo; echo "[graphics]"
+card=$(ls -d /sys/class/drm/card[0-9] 2>/dev/null | head -1)
+[ -n "$card" ] && ok "amdgpu display device present ($(basename "$card"); outputs: $(for c in "$card"-*; do printf '%s=%s ' "$(basename "$c" | sed 's/card[0-9]-//')" "$(cat "$c/status")"; done))" || bad "no DRM display device (amdgpu did not initialise)"
+note "Mesa packages: $(rpm -q --qf '%{version}-%{release} ' mesa-vulkan-drivers.x86_64 mesa-dri-drivers.x86_64 2>/dev/null)"
+# Only start a Vulkan client if nothing is stuck: on a hung kernel it would block forever.
+if [ "$stuck" -le 2 ]; then
+	tmp=$(mktemp); ( vulkaninfo --summary > "$tmp" 2>&1 & ) </dev/null >/dev/null 2>&1; n=0
+	until grep -q 'driverInfo' "$tmp" 2>/dev/null || [ $n -ge 15 ]; do sleep 1; n=$((n+1)); done
+	dev=$(grep -m1 'deviceName' "$tmp" | sed 's/.*= //'); drv=$(grep -m1 'driverInfo' "$tmp" | sed 's/.*= //')
+	[ -n "$dev" ] && ok "Vulkan works with all drivers enabled: $dev / $drv" || bad "vulkaninfo gave no device within 15 s"
+	rm -f "$tmp"
+else
+	note "skipped the live Vulkan test because tasks are stuck"
+fi
+
+echo; echo "[wifi / network]"
+lsmod | grep -q '^moal' && ok "Wi-Fi driver loaded" || bad "Wi-Fi driver (moal) not loaded"
+w=$(iw dev 2>/dev/null | awk '/Interface/{print $2}' | grep -v p2p | head -1)
+[ -n "$w" ] && note "$w: $(iw dev "$w" link 2>/dev/null | grep -E 'SSID|freq|signal|tx bitrate' | sed 's/^[[:space:]]*//' | tr '\n' ';')"
+ip route show default | grep -q . && ok "default route: $(ip route show default | head -1 | cut -d' ' -f1-5)" || bad "no default route"
+
+echo; echo "[bluetooth]"
+if [ -d /sys/class/bluetooth/hci0 ]; then ok "controller hci0 is registered"; else bad "no Bluetooth controller registered (hci0 missing)"; fi
+for r in /sys/class/rfkill/rfkill*; do
+	[ -e "$r/type" ] || continue
+	soft=$(sread "$r/soft" 3)
+	if [ "$soft" = BLOCKED ]; then bad "rfkill switch state cannot be read: the kernel's rfkill lock is stuck (Bluetooth driver hang) - only a restart clears this"; break; fi
+	typ=$(sread "$r/type"); nm=$(sread "$r/name"); hard=$(sread "$r/hard")
+	if [ "$typ" = bluetooth ] && [ "$soft" = 1 ]; then bad "Bluetooth ($nm) is switched OFF (soft-blocked) - turn it on in the Bluetooth applet"; else note "rfkill $nm ($typ): soft-blocked=$soft hard-blocked=$hard"; fi
+done
+note "bluetooth.service: $(systemctl is-active bluetooth 2>/dev/null)"
+bterr=$(klog | grep -ciE 'event ring appears stuck|hci0: .*(timeout|failed)|btusb.*(error|fail)')
+[ "$bterr" -eq 0 ] && ok "no Bluetooth/USB-controller errors in the kernel log" || bad "$bterr Bluetooth-related errors in the kernel log (first: $(klog | grep -m1 -iE 'event ring appears stuck|hci0: .*(timeout|failed)|btusb.*(error|fail)' | cut -c1-120))"
+
+echo; echo "[usb]"
+lsusb | sed 's/^/        /'
+lsusb | grep -qiE '2833:|Oculus|Quest' && ok "Quest headset is connected" || note "Quest headset not connected"
+
+echo; echo "[services]"
+f=$(systemctl --failed --no-legend 2>/dev/null | awk '{print $2}' | tr '\n' ' ')
+[ -z "$f" ] && ok "no failed services" || note "failed services: $f"
+echo; [ $fail -eq 0 ] && echo "RESULT: all checks passed" || echo "RESULT: problems found (lines marked FAIL)"
+exit $fail
+} | tee "$OUT"
+rc=${PIPESTATUS[0]}
+echo "saved: $OUT"
+exit "$rc"

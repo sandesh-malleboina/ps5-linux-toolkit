@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# vrbench-measure LABEL [SECONDS]  - measure Half-Life: Alyx as it runs right now (needs -netconport 29009 and
+# a running vrbench-sensors + timestamped WiVRn server log in the run folder named by ~/ps5-linux/vrbench/CURRENT).
+label="$1"; secs="${2:-60}"; B=$(cat ~/ps5-linux/vrbench/CURRENT); con=~/ps5-linux/bin/hla-con
+G="$HOME/.local/share/Steam/steamapps/compatdata/2788387842/pfx/drive_c/Half-Life - Alyx/game"
+out="$B/measure-$label.txt"; t0=$(date +%s); c0=$(wc -l < "$G/hlvr/console.log")
+{ echo "== $label  start $(date '+%F %T')  for ${secs}s"
+  $con -w 1.5 'vr_fidelity_level' 'vr_fidelity_level_auto' 'vr_msaa' 'getpos' | grep -E 'vr_|setpos'
+  n=$(( secs / 12 )); [ "$n" -lt 1 ] && n=1
+  for i in $(seq 1 "$n"); do
+    $con -w 0.5 'cl_resetfps' >/dev/null; sleep 11
+    $con -w 1 'cl_printfps' | grep -E '^ *(240|1000) frames'
+  done
+  t1=$(date +%s)
+  echo "-- game fidelity messages during the window:"
+  tail -n +"$((c0+1))" "$G/hlvr/console.log" | grep -a -E 'vr_fidelity_level [0-9]|DROP|INCREASE' | cut -c1-160 | tail -n 12
+  echo "-- sensors (1 Hz) over the window:"
+  awk -F, -v a="$t0" -v b="$t1" 'NR>1 && $1>=a && $1<=b {n++; g+=$2; if($2>gm)gm=$2; if(g0==""||$2<g0)g0=$2; f+=$3; c+=$6; if($6>cm)cm=$6; m=$7; v=$8; gt=$9}
+     END{if(n) printf "   gpu busy avg %.0f%% (min %d, max %d)  gpu clock avg %.0f MHz  cpu busy avg %.0f%% (max %d)  ram used %d MiB  vram %d MiB  gtt %d MiB  samples %d\n", g/n,g0,gm,f/n,c/n,cm,m,v,gt,n}' "$B/sensors.csv"
+  echo "   SoC temp now $(( $(cat /sys/class/hwmon/hwmon0/temp1_input) / 1000 )) C, fan pwm $(cat /sys/class/hwmon/hwmon0/pwm1)/255"
+  echo "-- WiVRn compositor frames committed per second over the window:"
+  awk -v a="$t0" -v b="$t1" '$1>=a && $1<b && /frame [0-9]+ commit/ {s=int($1); c[s]++} END{for(s in c){n++; t+=c[s]; if(mn==""||c[s]<mn)mn=c[s]; if(c[s]>mx)mx=c[s]} if(n) printf "   avg %.1f  min %d  max %d  over %d s\n", t/n, mn, mx, n}' "$B/wivrn-server.log"
+  echo "-- WiVRn warnings in the window: $(awk -v a="$t0" -v b="$t1" '$1>=a && $1<b' "$B/wivrn-server.log" | grep -c -E 'WARN|ERROR|timeout')   IDR requests: $(awk -v a="$t0" -v b="$t1" '$1>=a && $1<b' "$B/wivrn-server.log" | grep -c 'IDR frame')"
+} | tee "$out"

@@ -1,0 +1,50 @@
+#!/bin/bash
+# PS5 performance control (root). Installed to /usr/local/sbin/ps5-perf.
+#   ps5-perf boot     CPU boost on (all cores 3.5 GHz, GPU ceiling 2.23 GHz)  - runs at every boot
+#   ps5-perf vr-on    boost + GPU pinned at max clock + strong fan curve      - for VR / heavy games
+#   ps5-perf vr-off   back to the boot state (GPU scales on demand, stock fan curve)
+#   ps5-perf off      boost off
+#   ps5-perf status   show clocks, temperatures, fan
+# Needs the linux-ps5 kernel >= 2026-11-25 (ps5-cpufreq) for the sysfs boost switch;
+# older kernels fall back to ps5_control (/dev/mp1).
+BOOST=/sys/devices/system/cpu/cpufreq/boost
+GPU=/sys/class/devfreq/ps5-gpufreq
+FAN=$(for h in /sys/class/hwmon/hwmon*; do [ "$(cat "$h/name" 2>/dev/null)" = ps5_fan ] && echo "$h" && break; done)
+
+boost() {  # $1 = 1|0
+	if [ -w "$BOOST" ]; then
+		echo "$1" > "$BOOST" 2>/dev/null
+	elif [ -x /usr/local/sbin/ps5_control ]; then
+		# /dev/mp1 can block forever if the kernel is already hung: never wait on it.
+		timeout -s KILL 5 /usr/local/sbin/ps5_control --boost "$([ "$1" = 1 ] && echo on || echo off)" >/dev/null 2>&1 &
+	fi
+}
+cpu_gov() { for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do [ -w "$g" ] && echo "$1" > "$g" 2>/dev/null; done; }
+gpu_gov() { [ -w "$GPU/governor" ] && echo "$1" > "$GPU/governor" 2>/dev/null; }
+fan_strong() {
+	[ -n "$FAN" ] || return 0
+	w() { echo "$2" > "$FAN/$1" 2>/dev/null; }
+	w pwm1_enable 2
+	w pwm1_auto_point1_temp_hyst 40000
+	# temperatures go down: write low points first. PWMs go up: write high points first.
+	t=(45000 55000 60000 65000 70000 75000 78000 80000); p=(64 102 140 178 216 242 250 255)
+	for i in 1 2 3 4 5 6 7 8; do w "pwm1_auto_point${i}_temp" "${t[i-1]}"; done
+	for i in 8 7 6 5 4 3 2 1; do w "pwm1_auto_point${i}_pwm" "${p[i-1]}"; done
+}
+fan_stock() { [ -n "$FAN" ] && echo 1 > "$FAN/curve_reset" 2>/dev/null; }
+status() {
+	echo "kernel : $(uname -v)"
+	echo "boost  : $(cat "$BOOST" 2>/dev/null || echo 'n/a (old kernel)')   cpu governor: $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null || echo n/a)"
+	echo "cpu MHz: $(awk '/cpu MHz/{s+=$4;n++} END{printf "%.0f avg over %d threads", s/n, n}' /proc/cpuinfo)"
+	echo "gpu    : $(( $(cat "$GPU/cur_freq" 2>/dev/null || echo 0) / 1000000 )) MHz (governor $(cat "$GPU/governor" 2>/dev/null), max $(( $(cat "$GPU/max_freq" 2>/dev/null || echo 0) / 1000000 )) MHz, thermal limit $(cat /sys/module/ps5_gpufreq/parameters/temp_limit 2>/dev/null) C)"
+	[ -n "$FAN" ] && echo "soc    : $(( $(cat "$FAN/temp1_input") / 1000 )) C   fan pwm $(cat "$FAN/pwm1")/255   curve $(for i in 1 4 8; do printf '%sC->%s ' $(( $(cat "$FAN/pwm1_auto_point${i}_temp") / 1000 )) "$(cat "$FAN/pwm1_auto_point${i}_pwm")"; done)"
+}
+case "${1:-status}" in
+	boot)   boost 1; cpu_gov performance ;;
+	vr-on)  boost 1; cpu_gov performance; gpu_gov performance; fan_strong ;;
+	vr-off) gpu_gov simple_ondemand; fan_stock ;;
+	off)    boost 0; cpu_gov schedutil; gpu_gov simple_ondemand; fan_stock ;;
+	status) status ;;
+	*) echo "usage: ps5-perf boot|vr-on|vr-off|off|status" >&2; exit 2 ;;
+esac
+exit 0

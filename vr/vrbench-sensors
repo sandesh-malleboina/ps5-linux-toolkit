@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# 1 Hz sampler: epoch, gpu_busy %, gpu clock MHz, SoC temp C, fan pwm, cpu busy % (all cores), hlvr.exe cpu %, mem used MiB, vram used MiB
+out="$1"; dev=/sys/class/drm/card0/device
+hw=$(grep -l -x ps5_fan /sys/class/hwmon/hwmon*/name 2>/dev/null | head -1); hw=${hw%/name}
+tz=/sys/class/hwmon/hwmon0
+echo "epoch,gpu_busy,gpu_mhz,soc_c,fan_pwm,cpu_busy,mem_used_mib,vram_used_mib,gtt_used_mib" > "$out"
+read -r _ u n s i w q sq st _ < /proc/stat; pt=$((u+n+s+i+w+q+sq+st)); pi=$((i+w))
+while sleep 1; do
+  read -r _ u n s i w q sq st _ < /proc/stat; t=$((u+n+s+i+w+q+sq+st)); id=$((i+w))
+  cpu=$(( (100*((t-pt)-(id-pi))) / (t-pt+1) )); pt=$t; pi=$id
+  gb=$(cat $dev/gpu_busy_percent 2>/dev/null); gf=$(( $(cat /sys/class/devfreq/ps5-gpufreq/cur_freq) / 1000000 ))
+  tc=$(( $(cat $tz/temp1_input 2>/dev/null || echo 0) / 1000 )); pw=$(cat $hw/pwm1 2>/dev/null)
+  mu=$(awk '/MemTotal/{t=$2}/MemAvailable/{a=$2}END{print int((t-a)/1024)}' /proc/meminfo)
+  vu=$(( $(cat $dev/mem_info_vram_used 2>/dev/null || echo 0) / 1048576 )); gu=$(( $(cat $dev/mem_info_gtt_used 2>/dev/null || echo 0) / 1048576 ))
+  echo "$(date +%s),$gb,$gf,$tc,$pw,$cpu,$mu,$vu,$gu" >> "$out"
+done

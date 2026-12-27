@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""vkey [-d SECONDS] KEY [KEY ...]  - press keys on a virtual keyboard (root). KEY like ENTER, ESC, UP, DOWN, LEFT, RIGHT,
+TAB, SPACE, F2, A..Z, or a chord like LEFTALT+F4 / LEFTSHIFT+F2. Goes to whatever window has focus."""
+import sys, time
+from evdev import UInput, ecodes as e
+args = sys.argv[1:]; delay = 0.6
+if args and args[0] == '-d': delay = float(args[1]); args = args[2:]
+keys = [getattr(e, 'KEY_' + k) for a in args for k in a.upper().split('+')]
+ui = UInput({e.EV_KEY: sorted(set(keys))}, name='vkey-virtual-keyboard'); time.sleep(1.0)
+for a in args:
+    chord = [getattr(e, 'KEY_' + k) for k in a.upper().split('+')]
+    for k in chord: ui.write(e.EV_KEY, k, 1); ui.syn(); time.sleep(0.03)
+    time.sleep(0.08)
+    for k in reversed(chord): ui.write(e.EV_KEY, k, 0); ui.syn(); time.sleep(0.03)
+    time.sleep(delay)
+ui.close()

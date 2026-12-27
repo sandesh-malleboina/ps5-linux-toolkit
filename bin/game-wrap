@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Steam launch option for a game:   /var/home/ps5/ps5-linux/bin/game-wrap %command%
+# Applies the PS5 performance profile while the game runs and whatever ~/ps5-linux/gamebench/current.conf sets:
+#   export VAR=...        environment for the game (MangoHud, Proton switches, ...)
+#   PREFIX=(cmd args --)  a command put in front of the game (for example gamescope ... --)
+CONF="$HOME/ps5-linux/gamebench/current.conf"; PREFIX=()
+[ -f "$CONF" ] && . "$CONF"
+sudo -n /usr/local/sbin/ps5-perf vr-on >/dev/null 2>&1      # CPU boost, GPU clock pinned at maximum, stronger fan curve
+"${PREFIX[@]}" "$@"; rc=$?
+sudo -n /usr/local/sbin/ps5-perf vr-off >/dev/null 2>&1
+exit $rc

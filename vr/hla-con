@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""Send console commands to Half-Life: Alyx (-netconport 29009) and print what comes back.
+usage: hla-con [-w SECONDS] 'cmd1' 'cmd2' ..."""
+import socket, sys, time
+args = sys.argv[1:]; wait = 2.0
+if args and args[0] == '-w': wait = float(args[1]); args = args[2:]
+s = socket.create_connection(('127.0.0.1', 29009), timeout=5)
+s.settimeout(0.3)
+for c in args:
+    s.sendall(c.encode() + b'\n'); time.sleep(0.15)
+end = time.time() + wait; buf = b''
+while time.time() < end:
+    try:
+        d = s.recv(65536)
+        if not d: break
+        buf += d
+    except socket.timeout:
+        pass
+out = [l for l in buf.decode("utf8", "replace").splitlines() if "Unknown HMD manufacturer" not in l and "Unknown controller type" not in l]
+print("\n".join(out))

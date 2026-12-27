@@ -1,0 +1,17 @@
+# Keeps Steam Remote Play / Steam Link VR traffic OFF the PC's Wi-Fi interface,
+# so the Quest can only find and reach this PC over the USB cable (enp32s0f4u1i3).
+# Remove with:  sudo nft delete table inet questvr
+table inet questvr
+delete table inet questvr
+table inet questvr {
+  chain out {
+    type filter hook output priority 0; policy accept;
+    oifname "wlp64s0f7" udp dport 27036 drop
+    oifname "wlp64s0f7" udp sport { 27031-27036, 10400-10410 } drop
+  }
+  chain in {
+    type filter hook input priority -10; policy accept;
+    iifname "wlp64s0f7" udp dport { 27031-27036, 10400-10410 } drop
+    iifname "wlp64s0f7" tcp dport { 27036, 27037 } drop
+  }
+}
